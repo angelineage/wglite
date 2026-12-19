@@ -1,0 +1,17 @@
+[package]
+name = "wgctl"
+version = "0.1.0"
+edition = "2021"
+description = "WireGuard control-plane helper for wglite koolshare plugin"
+license = "MIT"
+
+[dependencies]
+serde_json = "1"
+base64 = "0.22"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

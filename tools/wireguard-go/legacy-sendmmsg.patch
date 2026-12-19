@@ -1,0 +1,92 @@
+diff --git a/conn/bind_std.go b/conn/bind_std.go
+index f5c8816..37a5b68 100644
+--- a/conn/bind_std.go
++++ b/conn/bind_std.go
+@@ -11,8 +11,10 @@ import (
+ 	"fmt"
+ 	"net"
+ 	"net/netip"
++	"os"
+ 	"runtime"
+ 	"strconv"
++	"strings"
+ 	"sync"
+ 	"syscall"
+ 
+@@ -24,6 +26,38 @@ var (
+ 	_ Bind = (*StdNetBind)(nil)
+ )
+ 
++// Linux gained recvmmsg(2) in 2.6.33 but only gained sendmmsg(2) in 3.0.
++// On old kernels (e.g. 2.6.36 on R6300v2) keep recvmmsg RX batching when
++// available, and fall back to single-datagram sendmsg for TX.
++var legacyRecvBatchIO, legacySendBatchIO = detectLegacyBatchIO()
++
++func detectLegacyBatchIO() (recvLegacy, sendLegacy bool) {
++	if runtime.GOOS != "linux" && runtime.GOOS != "android" {
++		return false, false
++	}
++	b, err := os.ReadFile("/proc/sys/kernel/osrelease")
++	if err != nil {
++		return false, false
++	}
++	parts := strings.SplitN(strings.TrimSpace(string(b)), ".", 3)
++	if len(parts) < 2 {
++		return false, false
++	}
++	major, err := strconv.Atoi(parts[0])
++	if err != nil {
++		return false, false
++	}
++	if major >= 3 {
++		return false, false
++	}
++	minor, err := strconv.Atoi(parts[1])
++	if err != nil {
++		minor = 0
++	}
++	recvLegacy = major != 2 || minor < 33
++	return recvLegacy, true
++}
++
+ // StdNetBind implements Bind for all platforms. While Windows has its own Bind
+ // (see bind_windows.go), it may fall back to StdNetBind.
+ // TODO: Remove usage of ipv{4,6}.PacketConn when net.UDPConn has comparable
+@@ -238,7 +272,7 @@ func (s *StdNetBind) receiveIP(
+ 	}
+ 	defer s.putMessages(msgs)
+ 	var numMsgs int
+-	if runtime.GOOS == "linux" || runtime.GOOS == "android" {
++	if (runtime.GOOS == "linux" || runtime.GOOS == "android") && !legacyRecvBatchIO {
+ 		if rxOffload {
+ 			readAt := len(*msgs) - (IdealBatchSize / udpSegmentMaxDatagrams)
+ 			numMsgs, err = br.ReadBatch((*msgs)[readAt:], 0)
+@@ -293,6 +327,9 @@ func (s *StdNetBind) makeReceiveIPv6(pc *ipv6.PacketConn, conn *net.UDPConn, rxO
+ // rename the IdealBatchSize constant to BatchSize.
+ func (s *StdNetBind) BatchSize() int {
+ 	if runtime.GOOS == "linux" || runtime.GOOS == "android" {
++		if legacyRecvBatchIO {
++			return 1
++		}
+ 		return IdealBatchSize
+ 	}
+ 	return 1
+@@ -360,6 +397,9 @@ func (s *StdNetBind) Send(bufs [][]byte, endpoint Endpoint) error {
+ 	if conn == nil {
+ 		return syscall.EAFNOSUPPORT
+ 	}
++	if legacySendBatchIO {
++		offload = false
++	}
+ 
+ 	msgs := s.getMessages()
+ 	defer s.putMessages(msgs)
+@@ -415,7 +455,7 @@ func (s *StdNetBind) send(conn *net.UDPConn, pc batchWriter, msgs []ipv6.Message
+ 		err   error
+ 		start int
+ 	)
+-	if runtime.GOOS == "linux" || runtime.GOOS == "android" {
++	if (runtime.GOOS == "linux" || runtime.GOOS == "android") && !legacySendBatchIO {
+ 		for {
+ 			n, err = pc.WriteBatch(msgs[start:], 0)
+ 			if err != nil || n == len(msgs[start:]) {

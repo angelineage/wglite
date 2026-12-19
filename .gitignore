@@ -1,0 +1,8 @@
+# Rust / Go build intermediates (keep the shipped binaries under wglite/bin/ and tools/ra-deprecate/)
+tools/wgctl/target/
+**/*.o
+**/*.rlib
+**/*.rmeta
+**/*.d
+**/*.timestamp
+**/*.fingerprint
